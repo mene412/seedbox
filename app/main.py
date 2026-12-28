@@ -37,7 +37,7 @@ if len(APP_SECRET) < 32:
 if len(ADMIN_PASSWORD) < 12:
     raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters.")
 
-app = FastAPI(title="SEEDBOX", docs_url=None, redoc_url=None)
+app = FastAPI(title="SEEDBOX", docs_url=None, redoc_url=None, openapi_url=None)
 class BodySizeLimitMiddleware:
     """Reject oversized bodies while they are being received, even without Content-Length."""
 
