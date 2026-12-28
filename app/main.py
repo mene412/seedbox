@@ -38,6 +38,52 @@ if len(ADMIN_PASSWORD) < 12:
     raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters.")
 
 app = FastAPI(title="SEEDBOX", docs_url=None, redoc_url=None)
+class BodySizeLimitMiddleware:
+    """Reject oversized bodies while they are being received, even without Content-Length."""
+
+    def __init__(self, app, default_limit: int, path_limits: dict):
+        self.app = app
+        self.default_limit = default_limit
+        self.path_limits = path_limits
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit = self.path_limits.get(scope["path"], self.default_limit)
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        too_large = declared.isdigit() and int(declared) > limit
+        body = bytearray()
+        more = not too_large
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            if len(body) > limit:
+                too_large = True
+                break
+        if too_large:
+            response = JSONResponse({"detail": "Richiesta troppo grande"}, status_code=413,
+                                    headers={"Connection": "close"})
+            return await response(scope, receive, send)
+
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(BodySizeLimitMiddleware, default_limit=1024 * 1024,
+                   path_limits={"/api/import": 25 * 1024 * 1024})
+
+
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; "
