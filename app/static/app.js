@@ -33,7 +33,7 @@ async function api(url, options={}) {
 }
 function toast(msg){const el=$("#toast");el.textContent=msg;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),2600)}
 function showLogin(){$("#app-view").classList.add("hidden");$("#login-view").classList.remove("hidden")}
-function showApp(){$("#login-view").classList.add("hidden");$("#app-view").classList.remove("hidden")}
+function showApp(username=""){$("#login-view").classList.add("hidden");$("#app-view").classList.remove("hidden");$("#current-username").textContent=username}
 function setMobileMenuOpen(open){
   document.body.classList.toggle("mobile-nav-open",open);
   $("#sidebar-scrim").classList.toggle("hidden",!open);
@@ -48,11 +48,16 @@ async function init(){
   $$("#nav .nav-item").forEach(button=>button.classList.toggle("active",button.dataset.status===currentStatus));
   $("#page-title").textContent=labels[currentStatus];
   $("#page-subtitle").textContent=subtitles[currentStatus];
-  try{await api("/api/me");showApp();await refreshAll()}catch(e){showLogin()}
+  try{const me=await api("/api/me");showApp(me.username);await refreshAll()}catch(e){showLogin()}
 }
+let registerMode=false;
+const passwordInput=$("#login-form [name=password]");
+function updatePasswordValidity(){passwordInput.setCustomValidity(registerMode&&passwordInput.value.length>0&&passwordInput.value.length<12?"La password deve contenere almeno 12 caratteri.":"")}
+passwordInput.addEventListener("input",updatePasswordValidity);
+$("#auth-switch").onclick=()=>{registerMode=!registerMode;$("#auth-submit").textContent=registerMode?"Crea account":"Accedi";$("#auth-switch").textContent=registerMode?"Hai già un account? Accedi":"Crea un nuovo account";$("#password-hint").classList.toggle("hidden",!registerMode);passwordInput.autocomplete=registerMode?"new-password":"current-password";updatePasswordValidity();$("#login-error").textContent=""};
 $("#login-form").addEventListener("submit",async e=>{
   e.preventDefault();const f=new FormData(e.currentTarget);
-  try{await api("/api/login",{method:"POST",body:{username:f.get("username"),password:f.get("password")}});$("#login-error").textContent="";showApp();await refreshAll()}
+  try{const result=await api(registerMode?"/api/register":"/api/login",{method:"POST",body:{username:f.get("username"),password:f.get("password")}});$("#login-error").textContent="";showApp(result.username);await refreshAll()}
   catch(err){$("#login-error").textContent=err.message}
 });
 $("#logout").onclick=async()=>{setMobileMenuOpen(false);try{await api("/api/logout",{method:"POST"});}catch{}showLogin()};

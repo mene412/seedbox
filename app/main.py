@@ -66,20 +66,45 @@ def verify_password(password: str, stored: str):
 
 def init_db():
     with db() as conn:
+        existing_users = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='users'").fetchone()
+        if existing_users and "CHECK (id = 1)" in existing_users["sql"]:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("ALTER TABLE users RENAME TO users_legacy")
+            conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)")
+            conn.execute("INSERT INTO users SELECT * FROM users_legacy")
+            conn.execute("DROP TABLE users_legacy")
+            conn.execute("PRAGMA foreign_keys=ON")
+        existing_categories = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='categories'").fetchone()
+        if existing_categories and "name TEXT NOT NULL COLLATE NOCASE UNIQUE" in existing_categories["sql"]:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            old_category_columns = {row["name"] for row in conn.execute("PRAGMA table_info(categories)")}
+            conn.execute("ALTER TABLE book_categories RENAME TO book_categories_legacy")
+            conn.execute("ALTER TABLE categories RENAME TO categories_legacy")
+            conn.execute("CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL DEFAULT 1, name TEXT NOT NULL COLLATE NOCASE, created_at TEXT NOT NULL, UNIQUE(user_id,name))")
+            category_owner = "user_id" if "user_id" in old_category_columns else "1"
+            conn.execute(f"INSERT INTO categories(id,user_id,name,created_at) SELECT id,{category_owner},name,created_at FROM categories_legacy")
+            conn.execute("CREATE TABLE book_categories (book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE, category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE, PRIMARY KEY(book_id,category_id))")
+            conn.execute("INSERT INTO book_categories SELECT * FROM book_categories_legacy")
+            conn.execute("DROP TABLE book_categories_legacy")
+            conn.execute("DROP TABLE categories_legacy")
+            conn.execute("PRAGMA foreign_keys=ON")
         conn.executescript("""
         CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
             created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS categories (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL COLLATE NOCASE UNIQUE,
-            created_at TEXT NOT NULL
+            user_id INTEGER NOT NULL DEFAULT 1,
+            name TEXT NOT NULL COLLATE NOCASE,
+            created_at TEXT NOT NULL,
+            UNIQUE(user_id,name)
         );
         CREATE TABLE IF NOT EXISTS books (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
             item_type TEXT NOT NULL DEFAULT 'book' CHECK(item_type IN ('book','article')),
             title TEXT NOT NULL,
             author TEXT DEFAULT '',
@@ -118,6 +143,11 @@ def init_db():
         """)
         # Migrate existing databases without changing any saved books.
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(books)")}
+        if "user_id" not in columns:
+            conn.execute("ALTER TABLE books ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        category_columns = {row["name"] for row in conn.execute("PRAGMA table_info(categories)")}
+        if "user_id" not in category_columns:
+            conn.execute("ALTER TABLE categories ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
         if "item_type" not in columns:
             conn.execute("ALTER TABLE books ADD COLUMN item_type TEXT NOT NULL DEFAULT 'book'")
         if "url" not in columns:
@@ -131,12 +161,13 @@ def init_db():
                 (ADMIN_USERNAME, hash_password(ADMIN_PASSWORD), now_iso())
             )
         # Seed useful starting categories only on an empty category table.
-        count = conn.execute("SELECT COUNT(*) AS n FROM categories").fetchone()["n"]
+        user = conn.execute("SELECT id FROM users WHERE id=1").fetchone()
+        count = conn.execute("SELECT COUNT(*) AS n FROM categories WHERE user_id=?", (user["id"],)).fetchone()["n"]
         if count == 0:
             for name in ["Narrativa", "Saggistica", "Psicologia", "Bioinformatica", "Scienza",
                          "Tecnologia", "Biologia", "Economia"]:
-                conn.execute("INSERT OR IGNORE INTO categories(name, created_at) VALUES(?,?)",
-                             (name, now_iso()))
+                conn.execute("INSERT OR IGNORE INTO categories(user_id,name,created_at) VALUES(?,?,?)",
+                             (user["id"], name, now_iso()))
 
 
 @app.on_event("startup")
@@ -150,11 +181,16 @@ def current_user(request: Request):
         raise HTTPException(status_code=401, detail="Autenticazione richiesta")
     try:
         payload = serializer.loads(token)
-        if payload.get("uid") != 1:
+        uid = payload.get("uid")
+        if not isinstance(uid, int):
+            raise ValueError()
+        with db() as conn:
+            account = conn.execute("SELECT id,username FROM users WHERE id=?", (uid,)).fetchone()
+        if not account:
             raise ValueError()
     except (BadSignature, ValueError, AttributeError):
         raise HTTPException(status_code=401, detail="Sessione non valida")
-    return payload
+    return {"uid": uid, "username": account["username"]}
 
 
 def clean_text(value, limit=5000):
@@ -166,6 +202,11 @@ def clean_text(value, limit=5000):
 class LoginInput(BaseModel):
     username: str
     password: str
+
+
+class RegisterInput(BaseModel):
+    username: str = Field(min_length=3, max_length=40)
+    password: str = Field(max_length=200)
 
 
 class RecommendationInput(BaseModel):
@@ -199,8 +240,8 @@ class CategoryInput(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
-def book_dict(conn, book_id):
-    row = conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+def book_dict(conn, book_id, user_id):
+    row = conn.execute("SELECT * FROM books WHERE id=? AND user_id=?", (book_id, user_id)).fetchone()
     if not row:
         return None
     item = dict(row)
@@ -216,10 +257,10 @@ def book_dict(conn, book_id):
     return item
 
 
-def save_categories(conn, book_id, category_ids):
+def save_categories(conn, book_id, category_ids, user_id):
     conn.execute("DELETE FROM book_categories WHERE book_id=?", (book_id,))
     for cid in set(category_ids or []):
-        exists = conn.execute("SELECT id FROM categories WHERE id=?", (cid,)).fetchone()
+        exists = conn.execute("SELECT id FROM categories WHERE id=? AND user_id=?", (cid, user_id)).fetchone()
         if exists:
             conn.execute("INSERT OR IGNORE INTO book_categories(book_id,category_id) VALUES(?,?)",
                          (book_id, cid))
@@ -258,15 +299,36 @@ def section_page():
 @app.post("/api/login")
 def login(data: LoginInput, response: Response):
     with db() as conn:
-        user = conn.execute("SELECT * FROM users WHERE id=1").fetchone()
+        user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (data.username.strip(),)).fetchone()
     if not user or not hmac.compare_digest(data.username, user["username"]) or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Credenziali non corrette")
-    token = serializer.dumps({"uid": 1, "nonce": secrets.token_hex(12)})
+    token = serializer.dumps({"uid": user["id"], "nonce": secrets.token_hex(12)})
     response.set_cookie(
         COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE,
         samesite="lax", max_age=60 * 60 * 24 * 14, path="/"
     )
     return {"ok": True, "username": user["username"]}
+
+
+@app.post("/api/register")
+def register(data: RegisterInput, response: Response):
+    username = clean_text(data.username, 40)
+    if len(data.password) < 12:
+        raise HTTPException(400, "La password deve contenere almeno 12 caratteri.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{3,40}", username):
+        raise HTTPException(400, "Username: usa 3-40 caratteri tra lettere, numeri, punto, trattino e underscore")
+    try:
+        with db() as conn:
+            cur = conn.execute("INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)",
+                               (username, hash_password(data.password), now_iso()))
+            uid = cur.lastrowid
+            for name in ["Narrativa", "Saggistica", "Psicologia", "Scienza", "Tecnologia"]:
+                conn.execute("INSERT OR IGNORE INTO categories(user_id,name,created_at) VALUES(?,?,?)", (uid,name,now_iso()))
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Username già utilizzato")
+    token = serializer.dumps({"uid": uid, "nonce": secrets.token_hex(12)})
+    response.set_cookie(COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE, samesite="lax", max_age=60*60*24*14, path="/")
+    return {"ok": True, "username": username}
 
 
 @app.post("/api/logout")
@@ -277,7 +339,7 @@ def logout(response: Response, user=Depends(current_user)):
 
 @app.get("/api/me")
 def me(user=Depends(current_user)):
-    return {"username": user.get("username", ADMIN_USERNAME)}
+    return {"username": user["username"]}
 
 
 @app.get("/api/lookup")
@@ -317,7 +379,7 @@ def lookup_book(q: str, user=Depends(current_user)):
 @app.get("/api/categories")
 def get_categories(user=Depends(current_user)):
     with db() as conn:
-        return [dict(r) for r in conn.execute("SELECT * FROM categories ORDER BY name COLLATE NOCASE")]
+        return [dict(r) for r in conn.execute("SELECT * FROM categories WHERE user_id=? ORDER BY name COLLATE NOCASE", (user["uid"],))]
 
 
 @app.post("/api/categories")
@@ -327,7 +389,7 @@ def create_category(data: CategoryInput, user=Depends(current_user)):
         raise HTTPException(400, "Il nome è obbligatorio")
     try:
         with db() as conn:
-            cur = conn.execute("INSERT INTO categories(name,created_at) VALUES(?,?)", (name, now_iso()))
+            cur = conn.execute("INSERT INTO categories(user_id,name,created_at) VALUES(?,?,?)", (user["uid"], name, now_iso()))
             return {"id": cur.lastrowid, "name": name}
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Categoria già presente")
@@ -337,8 +399,8 @@ def create_category(data: CategoryInput, user=Depends(current_user)):
 def update_category(category_id: int, data: CategoryInput, user=Depends(current_user)):
     try:
         with db() as conn:
-            cur = conn.execute("UPDATE categories SET name=? WHERE id=?",
-                               (clean_text(data.name, 80), category_id))
+            cur = conn.execute("UPDATE categories SET name=? WHERE id=? AND user_id=?",
+                               (clean_text(data.name, 80), category_id, user["uid"]))
             if not cur.rowcount:
                 raise HTTPException(404, "Categoria non trovata")
             return {"ok": True}
@@ -349,7 +411,7 @@ def update_category(category_id: int, data: CategoryInput, user=Depends(current_
 @app.delete("/api/categories/{category_id}")
 def delete_category(category_id: int, user=Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("DELETE FROM categories WHERE id=?", (category_id,))
+        cur = conn.execute("DELETE FROM categories WHERE id=? AND user_id=?", (category_id, user["uid"]))
         if not cur.rowcount:
             raise HTTPException(404, "Categoria non trovata")
     return {"ok": True}
@@ -364,10 +426,10 @@ def list_books(status: str = "", q: str = "", category_id: int = 0,
     if item_type not in {"", "book", "article"}:
         raise HTTPException(400, "Tipo di contenuto non valido")
     sql = "SELECT DISTINCT b.id FROM books b"
-    args = []
+    args = [user["uid"]]
     if category_id:
         sql += " JOIN book_categories bc ON bc.book_id=b.id"
-    sql += " WHERE 1=1"
+    sql += " WHERE b.user_id=?"
     if status:
         sql += " AND b.status=?"
         args.append(status)
@@ -387,7 +449,7 @@ def list_books(status: str = "", q: str = "", category_id: int = 0,
     sql += " ORDER BY b.updated_at DESC"
     with db() as conn:
         ids = [r["id"] for r in conn.execute(sql, args).fetchall()]
-        return [book_dict(conn, bid) for bid in ids]
+        return [book_dict(conn, bid, user["uid"]) for bid in ids]
 
 
 @app.post("/api/books")
@@ -397,25 +459,25 @@ def create_book(data: BookInput, user=Depends(current_user)):
     timestamp = now_iso()
     with db() as conn:
         cur = conn.execute("""INSERT INTO books
-            (item_type,title,author,url,source,isbn,publisher,publication_year,cover_url,why_interested,notes,
+            (user_id,item_type,title,author,url,source,isbn,publisher,publication_year,cover_url,why_interested,notes,
              status,priority,completed_at,rating,created_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (item_type, clean_text(data.title,500), clean_text(data.author,300), clean_text(data.url,2000),
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (user["uid"], item_type, clean_text(data.title,500), clean_text(data.author,300), clean_text(data.url,2000),
              clean_text(data.source,300), clean_text(data.isbn,40),
              clean_text(data.publisher,300), clean_text(data.publication_year,30),
              clean_text(data.cover_url,1000), clean_text(data.why_interested),
              clean_text(data.notes), status, clean_text(data.priority,20),
              clean_text(data.completed_at,30), data.rating, timestamp, timestamp))
         bid = cur.lastrowid
-        save_categories(conn, bid, data.category_ids)
+        save_categories(conn, bid, data.category_ids, user["uid"])
         add_recommendations(conn, bid, data.recommendations)
-        return book_dict(conn, bid)
+        return book_dict(conn, bid, user["uid"])
 
 
 @app.get("/api/books/{book_id}")
 def get_book(book_id: int, user=Depends(current_user)):
     with db() as conn:
-        result = book_dict(conn, book_id)
+        result = book_dict(conn, book_id, user["uid"])
         if not result:
             raise HTTPException(404, "Libro non trovato")
         return result
@@ -426,28 +488,28 @@ def update_book(book_id: int, data: BookInput, user=Depends(current_user)):
     if data.status not in {"inbox","to_read","library","discarded"}:
         raise HTTPException(400, "Stato non valido")
     with db() as conn:
-        exists = conn.execute("SELECT id FROM books WHERE id=?", (book_id,)).fetchone()
+        exists = conn.execute("SELECT id FROM books WHERE id=? AND user_id=?", (book_id, user["uid"])).fetchone()
         if not exists:
             raise HTTPException(404, "Libro non trovato")
         item_type = data.item_type if data.item_type in {"book", "article"} else "book"
         conn.execute("""UPDATE books SET item_type=?,title=?,author=?,url=?,source=?,isbn=?,publisher=?,publication_year=?,
             cover_url=?,why_interested=?,notes=?,status=?,priority=?,completed_at=?,rating=?,updated_at=?
-            WHERE id=?""",
+            WHERE id=? AND user_id=?""",
             (item_type, clean_text(data.title,500), clean_text(data.author,300), clean_text(data.url,2000),
              clean_text(data.source,300), clean_text(data.isbn,40),
              clean_text(data.publisher,300), clean_text(data.publication_year,30),
              clean_text(data.cover_url,1000), clean_text(data.why_interested),
              clean_text(data.notes), data.status, clean_text(data.priority,20),
-             clean_text(data.completed_at,30), data.rating, now_iso(), book_id))
-        save_categories(conn, book_id, data.category_ids)
+             clean_text(data.completed_at,30), data.rating, now_iso(), book_id, user["uid"]))
+        save_categories(conn, book_id, data.category_ids, user["uid"])
         # Existing recommendations are preserved. New ones are appended separately.
-        return book_dict(conn, book_id)
+        return book_dict(conn, book_id, user["uid"])
 
 
 @app.post("/api/books/{book_id}/recommendations")
 def create_recommendation(book_id: int, data: RecommendationInput, user=Depends(current_user)):
     with db() as conn:
-        if not conn.execute("SELECT id FROM books WHERE id=?", (book_id,)).fetchone():
+        if not conn.execute("SELECT id FROM books WHERE id=? AND user_id=?", (book_id, user["uid"])).fetchone():
             raise HTTPException(404, "Libro non trovato")
         values = (book_id, clean_text(data.suggested_by,300), clean_text(data.context,300),
                   clean_text(data.why_recommended), clean_text(data.received_at,100), now_iso())
@@ -460,7 +522,7 @@ def create_recommendation(book_id: int, data: RecommendationInput, user=Depends(
 @app.delete("/api/recommendations/{recommendation_id}")
 def delete_recommendation(recommendation_id: int, user=Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("DELETE FROM recommendations WHERE id=?", (recommendation_id,))
+        cur = conn.execute("DELETE FROM recommendations WHERE id=? AND book_id IN (SELECT id FROM books WHERE user_id=?)", (recommendation_id, user["uid"]))
         if not cur.rowcount:
             raise HTTPException(404, "Suggerimento non trovato")
     return {"ok": True}
@@ -469,7 +531,7 @@ def delete_recommendation(recommendation_id: int, user=Depends(current_user)):
 @app.delete("/api/books/{book_id}")
 def delete_book(book_id: int, user=Depends(current_user)):
     with db() as conn:
-        cur = conn.execute("DELETE FROM books WHERE id=?", (book_id,))
+        cur = conn.execute("DELETE FROM books WHERE id=? AND user_id=?", (book_id, user["uid"]))
         if not cur.rowcount:
             raise HTTPException(404, "Libro non trovato")
     return {"ok": True}
@@ -478,8 +540,8 @@ def delete_book(book_id: int, user=Depends(current_user)):
 @app.get("/api/export")
 def export_data(user=Depends(current_user)):
     with db() as conn:
-        books = [book_dict(conn, r["id"]) for r in conn.execute("SELECT id FROM books ORDER BY id")]
-        categories = [dict(r) for r in conn.execute("SELECT * FROM categories ORDER BY id")]
+        books = [book_dict(conn, r["id"], user["uid"]) for r in conn.execute("SELECT id FROM books WHERE user_id=? ORDER BY id", (user["uid"],))]
+        categories = [dict(r) for r in conn.execute("SELECT * FROM categories WHERE user_id=? ORDER BY id", (user["uid"],))]
     payload = {"format": "seedbox-export-v1", "exported_at": now_iso(),
                "books": books, "categories": categories}
     return JSONResponse(payload, headers={"Content-Disposition": 'attachment; filename="seedbox-export.json"'})
@@ -500,9 +562,9 @@ async def import_data(request: Request, user=Depends(current_user)):
             for c in cats:
                 name = clean_text(c.get("name"), 80)
                 if name:
-                    conn.execute("INSERT OR IGNORE INTO categories(name,created_at) VALUES(?,?)",
-                                 (name, now_iso()))
-                    row = conn.execute("SELECT id FROM categories WHERE name=? COLLATE NOCASE", (name,)).fetchone()
+                    conn.execute("INSERT OR IGNORE INTO categories(user_id,name,created_at) VALUES(?,?,?)",
+                                 (user["uid"], name, now_iso()))
+                    row = conn.execute("SELECT id FROM categories WHERE user_id=? AND name=? COLLATE NOCASE", (user["uid"], name)).fetchone()
                     cat_map[c.get("id")] = row["id"]
             imported = 0
             for b in books:
@@ -516,10 +578,10 @@ async def import_data(request: Request, user=Depends(current_user)):
                 if item_type not in {"book", "article"}:
                     item_type = "book"
                 cur = conn.execute("""INSERT INTO books
-                    (item_type,title,author,url,source,isbn,publisher,publication_year,cover_url,why_interested,notes,
+                    (user_id,item_type,title,author,url,source,isbn,publisher,publication_year,cover_url,why_interested,notes,
                      status,priority,completed_at,rating,created_at,updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    (item_type, title, clean_text(b.get("author"),300), clean_text(b.get("url"),2000),
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (user["uid"], item_type, title, clean_text(b.get("author"),300), clean_text(b.get("url"),2000),
                      clean_text(b.get("source"),300), clean_text(b.get("isbn"),40),
                      clean_text(b.get("publisher"),300), clean_text(b.get("publication_year"),30),
                      clean_text(b.get("cover_url"),1000), clean_text(b.get("why_interested")),
@@ -544,6 +606,8 @@ async def import_data(request: Request, user=Depends(current_user)):
 
 @app.get("/api/backup")
 def download_backup(user=Depends(current_user)):
+    if user["uid"] != 1:
+        raise HTTPException(403, "Il backup completo è disponibile solo per l'account principale")
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     target = BACKUP_DIR / f"seedbox-{stamp}.sqlite3"
