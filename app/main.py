@@ -73,6 +73,7 @@ class RateLimiter:
 # Per client and username, plus a wider cap per client across all usernames.
 login_limiter = RateLimiter(max_attempts=10, window_seconds=15 * 60)
 login_client_limiter = RateLimiter(max_attempts=50, window_seconds=15 * 60)
+register_limiter = RateLimiter(max_attempts=10, window_seconds=60 * 60)
 
 
 def client_ip(request: Request):
@@ -117,6 +118,10 @@ def verify_password(password: str, stored: str):
         return hmac.compare_digest(candidate, digest_hex)
     except Exception:
         return False
+
+
+# Checked when the username does not exist, so both cases take the same time.
+DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(16))
 
 
 def init_db():
@@ -391,7 +396,9 @@ def login(data: LoginInput, request: Request, response: Response):
     login_limiter.hit(attempt_key)
     with db() as conn:
         user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (data.username.strip(),)).fetchone()
-    if not user or not hmac.compare_digest(data.username, user["username"]) or not verify_password(data.password, user["password_hash"]):
+    known_user = bool(user) and data.username == user["username"]
+    password_ok = verify_password(data.password, user["password_hash"] if known_user else DUMMY_PASSWORD_HASH)
+    if not known_user or not password_ok:
         raise HTTPException(status_code=401, detail="Credenziali non corrette")
     login_limiter.reset(attempt_key)
     start_session(response, user["id"])
@@ -399,9 +406,11 @@ def login(data: LoginInput, request: Request, response: Response):
 
 
 @app.post("/api/register")
-def register(data: RegisterInput, response: Response):
+def register(data: RegisterInput, request: Request, response: Response):
     if not ALLOW_REGISTRATION:
         raise HTTPException(403, "La registrazione è disattivata")
+    # A taken username has to be reported, so limit how many can be tried.
+    register_limiter.hit(client_ip(request))
     username = clean_text(data.username, 40)
     if len(data.password) < 12:
         raise HTTPException(400, "La password deve contenere almeno 12 caratteri.")
