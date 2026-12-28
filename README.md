@@ -81,6 +81,7 @@ Il server non ha bisogno del Dockerfile, delle dipendenze Python o della cartell
 
 - Database: `./data/seedbox.sqlite3` (nel container `/data/seedbox.sqlite3`)
 - Backup automatici giornalieri: `./data/backups/`
+- I container non girano come root: all'avvio la cartella `data/` viene assegnata all'utente interno `10001`, quindi sul server potrebbe servire `sudo` per leggerla o copiarla.
 - Un secondo container esegue un backup giornaliero e conserva gli ultimi 30 backup.
 - Dalla UI puoi scaricare un backup SQLite manuale e un'esportazione JSON.
 

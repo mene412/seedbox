@@ -4,6 +4,8 @@ services:
     pull_policy: never
     container_name: seedbox
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
       - "${SEEDBOX_BIND:-127.0.0.1}:${SEEDBOX_PORT:-8088}:8000"
     environment:
@@ -29,6 +31,8 @@ services:
     pull_policy: never
     container_name: seedbox-backup
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command: ["python", "-m", "app.backup"]
     environment:
       DATABASE_PATH: "/data/seedbox.sqlite3"
