@@ -3,8 +3,11 @@ import re
 import json
 import hmac
 import hashlib
+import ipaddress
 import secrets
 import sqlite3
+import threading
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -34,6 +37,56 @@ if len(ADMIN_PASSWORD) < 12:
 
 app = FastAPI(title="SEEDBOX", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+class RateLimiter:
+    """In-memory sliding-window limiter (the app runs as a single process)."""
+
+    def __init__(self, max_attempts: int, window_seconds: int):
+        self.max_attempts = max_attempts
+        self.window = window_seconds
+        self.attempts: dict = {}
+        self.lock = threading.Lock()
+
+    def hit(self, key):
+        """Count an attempt; raise 429 when the limit has already been reached."""
+        now = time.monotonic()
+        with self.lock:
+            if len(self.attempts) > 10_000:
+                self.attempts = {k: v for k, v in self.attempts.items() if v[-1] > now - self.window}
+            recent = [t for t in self.attempts.get(key, []) if t > now - self.window]
+            if len(recent) >= self.max_attempts:
+                self.attempts[key] = recent
+                retry_after = int(recent[0] + self.window - now) + 1
+                raise HTTPException(429, "Troppi tentativi. Riprova più tardi.",
+                                    headers={"Retry-After": str(retry_after)})
+            recent.append(now)
+            self.attempts[key] = recent
+
+    def reset(self, key):
+        with self.lock:
+            self.attempts.pop(key, None)
+
+
+# Per client and username, plus a wider cap per client across all usernames.
+login_limiter = RateLimiter(max_attempts=10, window_seconds=15 * 60)
+login_client_limiter = RateLimiter(max_attempts=50, window_seconds=15 * 60)
+
+
+def client_ip(request: Request):
+    # Behind a reverse proxy uvicorn fills this in from X-Forwarded-For,
+    # but only for the proxies listed in FORWARDED_ALLOW_IPS.
+    host = request.client.host if request.client else "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 6:
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        # A single IPv6 user normally controls a whole /64, so count it as one client.
+        return str(ipaddress.ip_network((int(address), 64), strict=False))
+    return host
 
 
 def now_iso():
@@ -297,11 +350,17 @@ def section_page():
 
 
 @app.post("/api/login")
-def login(data: LoginInput, response: Response):
+def login(data: LoginInput, request: Request, response: Response):
+    ip = client_ip(request)
+    attempt_key = (ip, data.username.strip().lower()[:100])
+    # Counted before checking the password, so parallel requests cannot slip through.
+    login_client_limiter.hit(ip)
+    login_limiter.hit(attempt_key)
     with db() as conn:
         user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (data.username.strip(),)).fetchone()
     if not user or not hmac.compare_digest(data.username, user["username"]) or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Credenziali non corrette")
+    login_limiter.reset(attempt_key)
     token = serializer.dumps({"uid": user["id"], "nonce": secrets.token_hex(12)})
     response.set_cookie(
         COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE,
