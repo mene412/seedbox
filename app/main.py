@@ -29,6 +29,7 @@ APP_SECRET = os.getenv("APP_SECRET", "")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "false").lower() == "true"
 COOKIE_NAME = "seedbox_session"
+SESSION_SECONDS = 60 * 60 * 24 * 14
 serializer = URLSafeSerializer(APP_SECRET, salt="seedbox-session")
 
 if len(APP_SECRET) < 32:
@@ -192,6 +193,11 @@ def init_db():
             received_at TEXT DEFAULT '',
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
         CREATE INDEX IF NOT EXISTS idx_recommendations_book ON recommendations(book_id);
         """)
@@ -229,22 +235,43 @@ def startup():
     init_db()
 
 
+def session_hash(session_id: str):
+    # Only the hash is stored, so a leaked backup does not contain usable sessions.
+    return hashlib.sha256(session_id.encode()).hexdigest()
+
+
+def start_session(response: Response, user_id: int):
+    session_id = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with db() as conn:
+        conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
+        conn.execute("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)",
+                     (session_hash(session_id), user_id, now + SESSION_SECONDS))
+    response.set_cookie(
+        COOKIE_NAME, serializer.dumps({"sid": session_id}), httponly=True, secure=COOKIE_SECURE,
+        samesite="lax", max_age=SESSION_SECONDS, path="/"
+    )
+
+
 def current_user(request: Request):
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         raise HTTPException(status_code=401, detail="Autenticazione richiesta")
     try:
         payload = serializer.loads(token)
-        uid = payload.get("uid")
-        if not isinstance(uid, int):
+        session_id = payload.get("sid")
+        if not isinstance(session_id, str):
             raise ValueError()
+        token_hash = session_hash(session_id)
         with db() as conn:
-            account = conn.execute("SELECT id,username FROM users WHERE id=?", (uid,)).fetchone()
+            account = conn.execute("""SELECT u.id,u.username FROM sessions s JOIN users u ON u.id=s.user_id
+                                      WHERE s.token_hash=? AND s.expires_at>?""",
+                                   (token_hash, int(time.time()))).fetchone()
         if not account:
             raise ValueError()
     except (BadSignature, ValueError, AttributeError):
         raise HTTPException(status_code=401, detail="Sessione non valida")
-    return {"uid": uid, "username": account["username"]}
+    return {"uid": account["id"], "username": account["username"], "session": token_hash}
 
 
 def clean_text(value, limit=5000):
@@ -367,11 +394,7 @@ def login(data: LoginInput, request: Request, response: Response):
     if not user or not hmac.compare_digest(data.username, user["username"]) or not verify_password(data.password, user["password_hash"]):
         raise HTTPException(status_code=401, detail="Credenziali non corrette")
     login_limiter.reset(attempt_key)
-    token = serializer.dumps({"uid": user["id"], "nonce": secrets.token_hex(12)})
-    response.set_cookie(
-        COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE,
-        samesite="lax", max_age=60 * 60 * 24 * 14, path="/"
-    )
+    start_session(response, user["id"])
     return {"ok": True, "username": user["username"]}
 
 
@@ -393,13 +416,14 @@ def register(data: RegisterInput, response: Response):
                 conn.execute("INSERT OR IGNORE INTO categories(user_id,name,created_at) VALUES(?,?,?)", (uid,name,now_iso()))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Username già utilizzato")
-    token = serializer.dumps({"uid": uid, "nonce": secrets.token_hex(12)})
-    response.set_cookie(COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE, samesite="lax", max_age=60*60*24*14, path="/")
+    start_session(response, uid)
     return {"ok": True, "username": username}
 
 
 @app.post("/api/logout")
 def logout(response: Response, user=Depends(current_user)):
+    with db() as conn:
+        conn.execute("DELETE FROM sessions WHERE token_hash=?", (user["session"],))
     response.delete_cookie(COOKIE_NAME, path="/", httponly=True, secure=COOKIE_SECURE, samesite="lax")
     return {"ok": True}
 
