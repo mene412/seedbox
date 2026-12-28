@@ -26,7 +26,7 @@ STATIC_DIR = Path(__file__).parent / "static"
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 APP_SECRET = os.getenv("APP_SECRET", "")
-COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "false").lower() == "true"
 COOKIE_NAME = "seedbox_session"
 SESSION_SECONDS = 60 * 60 * 24 * 14
