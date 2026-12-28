@@ -4,7 +4,7 @@ services:
     container_name: seedbox
     restart: unless-stopped
     ports:
-      - "${SEEDBOX_PORT:-8088}:8000"
+      - "${SEEDBOX_BIND:-127.0.0.1}:${SEEDBOX_PORT:-8088}:8000"
     environment:
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in .env}"
       ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"

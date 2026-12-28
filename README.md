@@ -31,11 +31,12 @@ Seedbox è distribuito secondo i termini della [licenza MIT](LICENSE). Puoi usar
    - `ADMIN_PASSWORD` (almeno 12 caratteri, scegli una password robusta)
    - `APP_SECRET` (stringa casuale lunga almeno 32 caratteri)
    - `SEEDBOX_PORT` se vuoi una porta diversa da 8088.
+   - `SEEDBOX_BIND` se il tunnel o reverse proxy non gira sullo stesso server: di default la porta risponde solo su `127.0.0.1`.
 5. Avvia:
    ```bash
    docker compose up -d --build
    ```
-6. Apri `http://IP-DEL-SERVER:8088` e accedi con username e password scelti.
+6. Apri il sito tramite il tuo tunnel/reverse proxy HTTPS, oppure `http://localhost:8088` dal server stesso, e accedi con username e password scelti.
 
 Per generare un segreto casuale:
 ```bash
