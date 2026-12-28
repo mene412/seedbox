@@ -1,0 +1,9 @@
+{
+  "name": "SEEDBOX",
+  "short_name": "SEEDBOX",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f2eb",
+  "theme_color": "#f5f2eb",
+  "description": "Il tuo archivio personale di libri."
+}

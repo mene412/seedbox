@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f2eb">
+  <title>SEEDBOX</title>
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/style.css?v=7">
+</head>
+<body>
+  <div id="login-view" class="login-wrap hidden">
+    <form id="login-form" class="login-card">
+      <h1>READ LATER</h1>
+      <p class="muted">Il tuo archivio personale di libri e articoli.</p>
+      <label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="primary full" type="submit">Accedi</button>
+      <p id="login-error" class="error"></p>
+    </form>
+  </div>
+
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="brand-group">
+        <button id="menu-toggle" class="menu-toggle" type="button" aria-label="Apri menu" aria-expanded="false">☰</button>
+        <a class="brand" href="/inbox" id="home-link"><span class="brand-mark">S.</span><span>SEEDBOX</span></a>
+      </div>
+      <div class="top-actions">
+        <button id="search-toggle" class="icon-btn" aria-label="Cerca" title="Cerca">⌕</button>
+        <button id="add-book-top" class="primary">＋ <span class="desktop-only">Nuovo elemento</span></button>
+        <button id="logout" class="quiet">Esci</button>
+      </div>
+    </header>
+
+    <div id="search-bar" class="search-bar hidden">
+      <input id="global-search" placeholder="Cerca titolo, autore, sito o suggerimento..." autocomplete="off">
+    </div>
+    <button id="sidebar-scrim" class="sidebar-scrim hidden" type="button" aria-label="Chiudi menu"></button>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <div class="side-label">LA TUA LIBRERIA</div>
+        <nav id="nav">
+          <a href="/inbox" data-status="inbox" class="nav-item"><span>↳</span> Inbox <b id="count-inbox">0</b></a>
+          <a href="/to-read" data-status="to_read" class="nav-item"><span>▣</span> To Read <b id="count-to_read">0</b></a>
+          <a href="/library" data-status="library" class="nav-item"><span>▤</span> Libreria <b id="count-library">0</b></a>
+          <a href="/discarded" data-status="discarded" class="nav-item"><span>×</span> Scartati <b id="count-discarded">0</b></a>
+        </nav>
+        <div class="side-label categories-label">CATEGORIE</div>
+        <div id="category-filter" class="category-filter"></div>
+        <button id="manage-categories" class="text-btn">＋ Gestisci categorie</button>
+        <div class="sidebar-bottom">
+          <button id="export-btn" class="text-btn">↓ Esporta archivio</button>
+          <label class="text-btn import-label">↑ Importa archivio<input id="import-file" type="file" accept="application/json"></label>
+          <button id="backup-btn" class="text-btn">◷ Scarica backup DB</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <div class="page-heading">
+          <div><h1 id="page-title">Inbox</h1><p id="page-subtitle" class="muted">Libri e articoli che vuoi tenere a mente.</p></div>
+          <button id="add-book-main" class="primary desktop-only">＋ Aggiungi elemento</button>
+        </div>
+        <div class="toolbar">
+          <span id="result-count" class="muted small"></span>
+          <div class="toolbar-controls">
+            <label class="type-filter-label">Tipo
+              <select id="type-filter" aria-label="Filtra per tipo">
+                <option value="all">Tutti</option>
+                <option value="book">Libri</option>
+                <option value="article">Blog / articoli</option>
+              </select>
+            </label>
+            <details id="columns-control" class="columns-control">
+              <summary>Colonne <span id="columns-count"></span></summary>
+              <div class="columns-menu">
+                <div class="columns-menu-head"><strong>Colonne visibili</strong><button id="columns-reset" type="button" class="text-btn">Ripristina</button></div>
+                <div id="column-options" class="column-options"></div>
+              </div>
+            </details>
+            <select id="sort-select" aria-label="Ordina">
+              <option value="recent">Aggiunti di recente</option>
+              <option value="title">Titolo A–Z</option>
+              <option value="author">Autore A–Z</option>
+            </select>
+          </div>
+        </div>
+        <div id="book-list" class="table-view"></div>
+        <div id="empty-state" class="empty-state hidden"><div class="empty-icon">⌑</div><h2>Qui è ancora tutto da scrivere.</h2><p class="muted">Aggiungi un libro o un articolo e conserva il motivo per cui ti ha incuriosito.</p><button class="primary" id="empty-add">＋ Aggiungi elemento</button></div>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="book-dialog" class="modal">
+    <form id="book-form" method="dialog">
+      <div class="modal-head"><div><div class="eyebrow">NUOVA SCHEDA</div><h2 id="book-dialog-title">Aggiungi elemento</h2></div><button type="button" class="close-btn" data-close="book-dialog">×</button></div>
+      <input type="hidden" name="id">
+      <div class="form-section-title">TIPO DI CONTENUTO</div>
+      <div class="form-grid">
+        <label>Tipo<select name="item_type"><option value="book">Libro</option><option value="article">Articolo / blog</option></select></label>
+      </div>
+      <div class="form-section-title" id="item-fields-title">IL LIBRO</div>
+      <div class="form-grid">
+        <label class="span-2">Titolo *<input name="title" required maxlength="500" placeholder="Titolo del libro"></label>
+        <label><span data-copy="author">Autore</span><input name="author" placeholder="Nome autore"></label>
+        <div class="book-only"><label>ISBN<input name="isbn" placeholder="ISBN"></label></div>
+        <div class="lookup-row book-only"><button type="button" id="lookup-book" class="small-btn">⌕ Cerca nel catalogo</button><span class="muted small">Open Library · facoltativo</span></div>
+        <label class="book-only">Editore<input name="publisher" placeholder="Editore"></label>
+        <label class="book-only">Anno di pubblicazione<input name="publication_year" placeholder="Es. 2022"></label>
+        <label class="span-2 article-only hidden">URL dell’articolo<input name="url" type="url" placeholder="https://…"></label>
+        <label class="article-only hidden">Sito / blog<input name="source" placeholder="Nome della testata o del blog"></label>
+        <label class="span-2 book-only">Copertina URL <input name="cover_url" placeholder="Facoltativo"></label>
+        <label class="span-2">Perché mi interessa?<textarea name="why_interested" rows="2" placeholder="Cosa ti ha incuriosito..."></textarea></label>
+        <label class="span-2">Note personali<textarea name="notes" rows="2" placeholder="Altre informazioni..."></textarea></label>
+        <label>Sezione<select name="status"><option value="inbox">Inbox</option><option value="to_read">To Read</option><option value="library">Libreria</option><option value="discarded">Scartati</option></select></label>
+        <label>Priorità<select name="priority"><option value="">Nessuna</option><option value="alta">Alta</option><option value="media">Media</option><option value="bassa">Bassa</option></select></label>
+        <fieldset class="span-2"><legend>Categorie</legend><div id="book-category-options" class="check-grid"></div></fieldset>
+      </div>
+      <div class="form-section-title recommendation-heading">DOVE L’HAI SCOPERTO <span class="muted normal">(facoltativo)</span></div>
+      <div class="form-grid">
+        <label>Chi te lo ha suggerito?<input name="suggested_by" placeholder="Persona, podcast, giornale..."></label>
+        <label>Contesto<input name="context" placeholder="Es. cena, newsletter, episodio..."></label>
+        <label class="span-2">Perché lo consiglia?<textarea name="why_recommended" rows="2" placeholder="La motivazione del suggerimento..."></textarea></label>
+        <label>Quando?<input name="received_at" placeholder="Es. marzo 2026"></label>
+      </div>
+      <p class="form-hint">Potrai aggiungere altri suggerimenti alla scheda dopo averla salvata.</p>
+      <div class="modal-actions"><button type="button" class="quiet" data-close="book-dialog">Annulla</button><button type="submit" class="primary">Salva elemento</button></div>
+      <p id="book-error" class="error"></p>
+    </form>
+  </dialog>
+
+  <dialog id="detail-dialog" class="modal detail-modal">
+    <div id="detail-content"></div>
+  </dialog>
+
+  <dialog id="category-dialog" class="modal small-modal">
+    <div class="modal-head"><div><div class="eyebrow">PERSONALIZZA</div><h2>Le categorie</h2></div><button class="close-btn" data-close="category-dialog">×</button></div>
+    <form id="category-form" class="inline-form"><input name="name" placeholder="Nuova categoria..." required><button class="primary">Aggiungi</button></form>
+    <div id="category-list" class="category-manage-list"></div>
+  </dialog>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js?v=7"></script>
+</body>
+</html>

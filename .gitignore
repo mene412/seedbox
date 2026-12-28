@@ -1,0 +1,21 @@
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Data e database
+data/*
+!data/.gitkeep
+*.sqlite3
+*.db
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local files
+.DS_Store
+*.tar
+*.json
