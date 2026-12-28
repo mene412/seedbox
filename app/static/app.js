@@ -51,6 +51,7 @@ async function init(){
   try{const me=await api("/api/me");showApp(me.username);await refreshAll()}catch(e){showLogin()}
 }
 let registerMode=false;
+api("/api/config").then(config=>$("#auth-switch-row").classList.toggle("hidden",!config.registration_enabled)).catch(()=>{});
 const passwordInput=$("#login-form [name=password]");
 function updatePasswordValidity(){passwordInput.setCustomValidity(registerMode&&passwordInput.value.length>0&&passwordInput.value.length<12?"La password deve contenere almeno 12 caratteri.":"")}
 passwordInput.addEventListener("input",updatePasswordValidity);

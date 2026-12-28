@@ -95,6 +95,7 @@ docker compose up -d
 ## Note sulla prima versione
 
 - Il primo avvio crea l'utente amministratore usando le variabili `.env`.
+- La registrazione di nuovi account è disattivata. Per aprirla imposta `ALLOW_REGISTRATION=true` nel `.env`, anche solo per il tempo necessario; gli account esistenti continuano a funzionare in ogni caso.
 - Libri e articoli condividono le quattro sezioni; ogni scheda mostra un'etichetta che indica il tipo. Gli articoli includono link e sito/blog.
 - Se il database esiste già, modificare `ADMIN_PASSWORD` nel `.env` non cambia la password già salvata.
 - Per cambiare la password in questa V1, occorre una procedura amministrativa sul database oppure una futura schermata dedicata. Conserva con cura la password iniziale.

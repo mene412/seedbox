@@ -27,6 +27,7 @@ ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 APP_SECRET = os.getenv("APP_SECRET", "")
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "false").lower() == "true"
 COOKIE_NAME = "seedbox_session"
 serializer = URLSafeSerializer(APP_SECRET, salt="seedbox-session")
 
@@ -349,6 +350,11 @@ def section_page():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/config")
+def public_config():
+    return {"registration_enabled": ALLOW_REGISTRATION}
+
+
 @app.post("/api/login")
 def login(data: LoginInput, request: Request, response: Response):
     ip = client_ip(request)
@@ -371,6 +377,8 @@ def login(data: LoginInput, request: Request, response: Response):
 
 @app.post("/api/register")
 def register(data: RegisterInput, response: Response):
+    if not ALLOW_REGISTRATION:
+        raise HTTPException(403, "La registrazione è disattivata")
     username = clean_text(data.username, 40)
     if len(data.password) < 12:
         raise HTTPException(400, "La password deve contenere almeno 12 caratteri.")
