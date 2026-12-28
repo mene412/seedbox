@@ -221,10 +221,15 @@ window.addRecommendation=async bid=>{
   await api("/api/books/"+bid+"/recommendations",{method:"POST",body:{suggested_by,context,why_recommended,received_at}});openDetail(bid);toast("Suggerimento aggiunto");
 };
 $("#manage-categories").onclick=async()=>{setMobileMenuOpen(false);renderCategoryManager();$("#category-dialog").showModal()};
-function renderCategoryManager(){$("#category-list").innerHTML=categories.map(c=>`<div class="category-manage-item"><span>${esc(c.name)}</span><button onclick="renameCategory(${c.id},'${esc(c.name).replace(/'/g,"&#39;")}')">Rinomina</button><button onclick="deleteCategory(${c.id})">×</button></div>`).join("")}
+function renderCategoryManager(){$("#category-list").innerHTML=categories.map(c=>`<div class="category-manage-item"><span>${esc(c.name)}</span><button data-action="rename" data-id="${c.id}">Rinomina</button><button data-action="delete" data-id="${c.id}">×</button></div>`).join("")}
+$("#category-list").addEventListener("click",event=>{
+  const button=event.target.closest("button[data-action]");if(!button)return;
+  const category=categories.find(c=>c.id===Number(button.dataset.id));if(!category)return;
+  if(button.dataset.action==="rename")renameCategory(category.id,category.name);else deleteCategory(category.id);
+});
 $("#category-form").onsubmit=async e=>{e.preventDefault();const name=new FormData(e.target).get("name");try{await api("/api/categories",{method:"POST",body:{name}});e.target.reset();categories=await api("/api/categories");renderCategories();renderCategoryManager();toast("Categoria aggiunta")}catch(err){toast(err.message)}};
-window.renameCategory=async(id,old)=>{const name=prompt("Nuovo nome della categoria:",old);if(!name)return;try{await api("/api/categories/"+id,{method:"PUT",body:{name}});categories=await api("/api/categories");renderCategories();renderCategoryManager()}catch(e){toast(e.message)}};
-window.deleteCategory=async id=>{if(!confirm("Eliminare la categoria? Le schede non verranno eliminate."))return;await api("/api/categories/"+id,{method:"DELETE"});categories=await api("/api/categories");currentCategory=0;renderCategories();renderCategoryManager();loadBooks()};
+const renameCategory=async(id,old)=>{const name=prompt("Nuovo nome della categoria:",old);if(!name)return;try{await api("/api/categories/"+id,{method:"PUT",body:{name}});categories=await api("/api/categories");renderCategories();renderCategoryManager()}catch(e){toast(e.message)}};
+const deleteCategory=async id=>{if(!confirm("Eliminare la categoria? Le schede non verranno eliminate."))return;await api("/api/categories/"+id,{method:"DELETE"});categories=await api("/api/categories");currentCategory=0;renderCategories();renderCategoryManager();loadBooks()};
 $("#export-btn").onclick=async()=>{
   try{
     const data=await api("/api/export");
