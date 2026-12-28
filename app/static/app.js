@@ -200,20 +200,33 @@ $("#book-form").addEventListener("submit",async e=>{
 async function openDetail(id){
   const b=await api("/api/books/"+id);const isArticle=b.item_type==="article";const itemName=isArticle?"Articolo":"Libro";const cover=isArticle?`<div class="cover-placeholder article-cover">▤</div>`:b.cover_url?`<img class="cover" src="${esc(b.cover_url)}" alt="">`:`<div class="cover-placeholder">M.</div>`;
   const articleUrl=/^https?:\/\//i.test(b.url||"")?`<a href="${esc(b.url)}" target="_blank" rel="noopener noreferrer">${esc(b.url)}</a>`:"—";
-  const recs=(b.recommendations||[]).map(r=>`<div class="recommendation-card"><b>${esc(r.suggested_by||"Fonte non indicata")}</b>${r.context?` <span class="muted">· ${esc(r.context)}</span>`:""}${r.received_at?`<div class="muted small">${esc(r.received_at)}</div>`:""}${r.why_recommended?`<p>${esc(r.why_recommended)}</p>`:""}<button class="small-btn danger" onclick="deleteRec(${r.id},${b.id})">Rimuovi suggerimento</button></div>`).join("");
-  $("#detail-content").innerHTML=`<div class="modal-head"><div class="eyebrow">SCHEDA ${itemName.toUpperCase()}</div><button class="close-btn" onclick="$('#detail-dialog').close()">×</button></div><div class="detail-body"><div class="detail-top">${cover}<div><span class="type-pill ${isArticle?"article-type":"book-type"}">${isArticle?"▤ Articolo":"▥ Libro"}</span> <span class="status-pill">${labels[b.status]}</span><h2>${esc(b.title)}</h2><div class="muted">${esc(b.author||(isArticle?"Autore non indicato":"Autore non indicato"))}</div>${isArticle&&b.source?`<div class="muted">${esc(b.source)}</div>`:""}<div class="book-tags">${(b.categories||[]).map(c=>`<span class="tag">${esc(c.name)}</span>`).join("")}</div></div></div>
+  const recs=(b.recommendations||[]).map(r=>`<div class="recommendation-card"><b>${esc(r.suggested_by||"Fonte non indicata")}</b>${r.context?` <span class="muted">· ${esc(r.context)}</span>`:""}${r.received_at?`<div class="muted small">${esc(r.received_at)}</div>`:""}${r.why_recommended?`<p>${esc(r.why_recommended)}</p>`:""}<button class="small-btn danger" data-action="delete-rec" data-rec="${r.id}">Rimuovi suggerimento</button></div>`).join("");
+  $("#detail-content").innerHTML=`<div class="modal-head"><div class="eyebrow">SCHEDA ${itemName.toUpperCase()}</div><button class="close-btn" data-action="close">×</button></div><div class="detail-body"><div class="detail-top">${cover}<div><span class="type-pill ${isArticle?"article-type":"book-type"}">${isArticle?"▤ Articolo":"▥ Libro"}</span> <span class="status-pill">${labels[b.status]}</span><h2>${esc(b.title)}</h2><div class="muted">${esc(b.author||(isArticle?"Autore non indicato":"Autore non indicato"))}</div>${isArticle&&b.source?`<div class="muted">${esc(b.source)}</div>`:""}<div class="book-tags">${(b.categories||[]).map(c=>`<span class="tag">${esc(c.name)}</span>`).join("")}</div></div></div>
   ${b.why_interested?`<section class="detail-section"><h4>PERCHÉ MI INTERESSA</h4><p>${esc(b.why_interested)}</p></section>`:""}
   ${b.notes?`<section class="detail-section"><h4>NOTE PERSONALI</h4><p>${esc(b.notes)}</p></section>`:""}
-  <section class="detail-section"><h4>SUGGERIMENTI (${b.recommendations.length})</h4>${recs||'<p class="muted">Nessun suggerimento registrato.</p>'}<button class="small-btn" onclick="addRecommendation(${b.id})">＋ Aggiungi suggerimento</button></section>
+  <section class="detail-section"><h4>SUGGERIMENTI (${b.recommendations.length})</h4>${recs||'<p class="muted">Nessun suggerimento registrato.</p>'}<button class="small-btn" data-action="add-rec">＋ Aggiungi suggerimento</button></section>
   ${isArticle?`<section class="detail-section"><h4>LINK</h4><p>${articleUrl}</p><p>A cura di: ${esc(b.author||"—")} · Fonte: ${esc(b.source||"—")}</p></section>`:`<section class="detail-section"><h4>DATI BIBLIOGRAFICI</h4><p>ISBN: ${esc(b.isbn||"—")} · Editore: ${esc(b.publisher||"—")} · Anno: ${esc(b.publication_year||"—")}</p></section>`}<section class="detail-section"><p>Inserito: ${new Date(b.created_at).toLocaleDateString("it-IT")}</p></section>
-  <div class="detail-actions"><button class="small-btn" onclick="moveBook(${b.id},'inbox')">Inbox</button><button class="small-btn" onclick="moveBook(${b.id},'to_read')">To Read</button><button class="small-btn" onclick="moveBook(${b.id},'library')">Libreria</button><button class="small-btn" onclick="moveBook(${b.id},'discarded')">Scartati</button><button class="small-btn" onclick="editFromDetail(${b.id})">Modifica</button><button class="small-btn danger" onclick="removeBook(${b.id})">Elimina</button></div></div>`;
+  <div class="detail-actions"><button class="small-btn" data-action="move" data-status="inbox">Inbox</button><button class="small-btn" data-action="move" data-status="to_read">To Read</button><button class="small-btn" data-action="move" data-status="library">Libreria</button><button class="small-btn" data-action="move" data-status="discarded">Scartati</button><button class="small-btn" data-action="edit">Modifica</button><button class="small-btn danger" data-action="remove">Elimina</button></div></div>`;
+  $("#detail-content").dataset.id=b.id;
   $("#detail-dialog").showModal();
 }
-window.moveBook=async(id,status)=>{try{const b=await api("/api/books/"+id);const payload={...b,status,category_ids:b.categories.map(c=>c.id),recommendations:[]};await api("/api/books/"+id,{method:"PUT",body:payload});$("#detail-dialog").close();await refreshAll();toast("Elemento spostato in "+labels[status])}catch(e){toast(e.message)}};
-window.editFromDetail=async id=>{const b=await api("/api/books/"+id);$("#detail-dialog").close();openBookDialog(b)};
-window.removeBook=async id=>{if(!confirm("Eliminare definitivamente questo elemento e i suoi suggerimenti?"))return;await api("/api/books/"+id,{method:"DELETE"});$("#detail-dialog").close();await refreshAll();toast("Elemento eliminato")};
-window.deleteRec=async(rid,bid)=>{await api("/api/recommendations/"+rid,{method:"DELETE"});openDetail(bid)};
-window.addRecommendation=async bid=>{
+$("#detail-content").addEventListener("click",event=>{
+  const button=event.target.closest("button[data-action]");if(!button)return;
+  const id=Number($("#detail-content").dataset.id);
+  switch(button.dataset.action){
+    case "close":$("#detail-dialog").close();break;
+    case "move":moveBook(id,button.dataset.status);break;
+    case "edit":editFromDetail(id);break;
+    case "remove":removeBook(id);break;
+    case "add-rec":addRecommendation(id);break;
+    case "delete-rec":deleteRec(Number(button.dataset.rec),id);break;
+  }
+});
+const moveBook=async(id,status)=>{try{const b=await api("/api/books/"+id);const payload={...b,status,category_ids:b.categories.map(c=>c.id),recommendations:[]};await api("/api/books/"+id,{method:"PUT",body:payload});$("#detail-dialog").close();await refreshAll();toast("Elemento spostato in "+labels[status])}catch(e){toast(e.message)}};
+const editFromDetail=async id=>{const b=await api("/api/books/"+id);$("#detail-dialog").close();openBookDialog(b)};
+const removeBook=async id=>{if(!confirm("Eliminare definitivamente questo elemento e i suoi suggerimenti?"))return;await api("/api/books/"+id,{method:"DELETE"});$("#detail-dialog").close();await refreshAll();toast("Elemento eliminato")};
+const deleteRec=async(rid,bid)=>{await api("/api/recommendations/"+rid,{method:"DELETE"});openDetail(bid)};
+const addRecommendation=async bid=>{
   const suggested_by=prompt("Chi te lo ha suggerito? (facoltativo)")||"";
   const context=prompt("Dove o in quale contesto? (facoltativo)")||"";
   const why_recommended=prompt("Perché lo consiglia? (facoltativo)")||"";
