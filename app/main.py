@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import secrets
 import sqlite3
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -15,13 +16,12 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request, HTTPException, Depends
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import URLSafeSerializer, BadSignature
 from pydantic import BaseModel, Field
 
 DATA_PATH = Path(os.getenv("DATABASE_PATH", "/data/seedbox.sqlite3"))
-BACKUP_DIR = Path(os.getenv("BACKUP_DIR", "/data/backups"))
 STATIC_DIR = Path(__file__).parent / "static"
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
@@ -699,14 +699,27 @@ async def import_data(request: Request, user=Depends(current_user)):
 def download_backup(user=Depends(current_user)):
     if user["uid"] != 1:
         raise HTTPException(403, "Il backup completo è disponibile solo per l'account principale")
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    # Manual downloads must not push the automatic daily backups out of the retention window.
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = BACKUP_DIR / f"seedbox-{stamp}.sqlite3"
-    source = sqlite3.connect(DATA_PATH)
-    dest = sqlite3.connect(target)
-    try:
-        source.backup(dest)
-    finally:
-        dest.close()
-        source.close()
-    return FileResponse(target, filename=target.name, media_type="application/octet-stream")
+    with tempfile.TemporaryDirectory(prefix="seedbox-") as folder:
+        target = Path(folder) / "backup.sqlite3"
+        source = sqlite3.connect(DATA_PATH)
+        dest = sqlite3.connect(target)
+        try:
+            source.backup(dest)
+        finally:
+            dest.close()
+            source.close()
+        copy = target.open("rb")
+    # The file is already deleted: only this handle keeps it alive, so nothing is left
+    # on disk whatever happens to the download.
+
+    def chunks():
+        with copy:
+            while chunk := copy.read(1024 * 1024):
+                yield chunk
+
+    return StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="seedbox-{stamp}.sqlite3"',
+        "Content-Length": str(os.fstat(copy.fileno()).st_size),
+    })
