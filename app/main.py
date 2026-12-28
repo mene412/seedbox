@@ -395,10 +395,9 @@ def login(data: LoginInput, request: Request, response: Response):
     login_client_limiter.hit(ip)
     login_limiter.hit(attempt_key)
     with db() as conn:
-        user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (data.username.strip(),)).fetchone()
-    known_user = bool(user) and data.username == user["username"]
-    password_ok = verify_password(data.password, user["password_hash"] if known_user else DUMMY_PASSWORD_HASH)
-    if not known_user or not password_ok:
+        user = conn.execute("SELECT * FROM users WHERE username=?", (data.username.strip(),)).fetchone()
+    password_ok = verify_password(data.password, user["password_hash"] if user else DUMMY_PASSWORD_HASH)
+    if not user or not password_ok:
         raise HTTPException(status_code=401, detail="Credenziali non corrette")
     login_limiter.reset(attempt_key)
     start_session(response, user["id"])
@@ -418,8 +417,11 @@ def register(data: RegisterInput, request: Request, response: Response):
         raise HTTPException(400, "Username: usa 3-40 caratteri tra lettere, numeri, punto, trattino e underscore")
     try:
         with db() as conn:
-            cur = conn.execute("INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)",
-                               (username, hash_password(data.password), now_iso()))
+            cur = conn.execute("""INSERT INTO users(username,password_hash,created_at) SELECT ?,?,?
+                                  WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=? COLLATE NOCASE)""",
+                               (username, hash_password(data.password), now_iso(), username))
+            if not cur.rowcount:
+                raise HTTPException(409, "Username già utilizzato")
             uid = cur.lastrowid
             for name in ["Narrativa", "Saggistica", "Psicologia", "Scienza", "Tecnologia"]:
                 conn.execute("INSERT OR IGNORE INTO categories(user_id,name,created_at) VALUES(?,?,?)", (uid,name,now_iso()))
