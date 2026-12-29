@@ -3,8 +3,12 @@ import re
 import json
 import hmac
 import hashlib
+import ipaddress
 import secrets
 import sqlite3
+import tempfile
+import threading
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -12,19 +16,20 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request, HTTPException, Depends
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import URLSafeSerializer, BadSignature
 from pydantic import BaseModel, Field
 
 DATA_PATH = Path(os.getenv("DATABASE_PATH", "/data/seedbox.sqlite3"))
-BACKUP_DIR = Path(os.getenv("BACKUP_DIR", "/data/backups"))
 STATIC_DIR = Path(__file__).parent / "static"
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 APP_SECRET = os.getenv("APP_SECRET", "")
-COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
+ALLOW_REGISTRATION = os.getenv("ALLOW_REGISTRATION", "false").lower() == "true"
 COOKIE_NAME = "seedbox_session"
+SESSION_SECONDS = 60 * 60 * 24 * 14
 serializer = URLSafeSerializer(APP_SECRET, salt="seedbox-session")
 
 if len(APP_SECRET) < 32:
@@ -32,8 +37,125 @@ if len(APP_SECRET) < 32:
 if len(ADMIN_PASSWORD) < 12:
     raise RuntimeError("ADMIN_PASSWORD must be at least 12 characters.")
 
-app = FastAPI(title="SEEDBOX", docs_url=None, redoc_url=None)
+app = FastAPI(title="SEEDBOX", docs_url=None, redoc_url=None, openapi_url=None)
+class BodySizeLimitMiddleware:
+    """Reject oversized bodies while they are being received, even without Content-Length."""
+
+    def __init__(self, app, default_limit: int, path_limits: dict):
+        self.app = app
+        self.default_limit = default_limit
+        self.path_limits = path_limits
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        limit = self.path_limits.get(scope["path"], self.default_limit)
+        declared = dict(scope["headers"]).get(b"content-length", b"")
+        too_large = declared.isdigit() and int(declared) > limit
+        body = bytearray()
+        more = not too_large
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body += message.get("body", b"")
+            more = message.get("more_body", False)
+            if len(body) > limit:
+                too_large = True
+                break
+        if too_large:
+            response = JSONResponse({"detail": "Richiesta troppo grande"}, status_code=413,
+                                    headers={"Connection": "close"})
+            return await response(scope, receive, send)
+
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if replayed:
+                return await receive()
+            replayed = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(BodySizeLimitMiddleware, default_limit=1024 * 1024,
+                   path_limits={"/api/import": 25 * 1024 * 1024})
+
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; "
+        "style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "img-src 'self' data: https: http:; "  # covers can be hosted anywhere
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+}
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.update(SECURITY_HEADERS)
+    return response
+
+
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+class RateLimiter:
+    """In-memory sliding-window limiter (the app runs as a single process)."""
+
+    def __init__(self, max_attempts: int, window_seconds: int):
+        self.max_attempts = max_attempts
+        self.window = window_seconds
+        self.attempts: dict = {}
+        self.lock = threading.Lock()
+
+    def hit(self, key):
+        """Count an attempt; raise 429 when the limit has already been reached."""
+        now = time.monotonic()
+        with self.lock:
+            if len(self.attempts) > 10_000:
+                self.attempts = {k: v for k, v in self.attempts.items() if v[-1] > now - self.window}
+            recent = [t for t in self.attempts.get(key, []) if t > now - self.window]
+            if len(recent) >= self.max_attempts:
+                self.attempts[key] = recent
+                retry_after = int(recent[0] + self.window - now) + 1
+                raise HTTPException(429, "Troppi tentativi. Riprova più tardi.",
+                                    headers={"Retry-After": str(retry_after)})
+            recent.append(now)
+            self.attempts[key] = recent
+
+    def reset(self, key):
+        with self.lock:
+            self.attempts.pop(key, None)
+
+
+# Per client and username, plus a wider cap per client across all usernames.
+login_limiter = RateLimiter(max_attempts=10, window_seconds=15 * 60)
+login_client_limiter = RateLimiter(max_attempts=50, window_seconds=15 * 60)
+register_limiter = RateLimiter(max_attempts=10, window_seconds=60 * 60)
+
+
+def client_ip(request: Request):
+    # Behind a reverse proxy uvicorn fills this in from X-Forwarded-For,
+    # but only for the proxies listed in FORWARDED_ALLOW_IPS.
+    host = request.client.host if request.client else "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 6:
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        # A single IPv6 user normally controls a whole /64, so count it as one client.
+        return str(ipaddress.ip_network((int(address), 64), strict=False))
+    return host
 
 
 def now_iso():
@@ -62,6 +184,10 @@ def verify_password(password: str, stored: str):
         return hmac.compare_digest(candidate, digest_hex)
     except Exception:
         return False
+
+
+# Checked when the username does not exist, so both cases take the same time.
+DUMMY_PASSWORD_HASH = hash_password(secrets.token_hex(16))
 
 
 def init_db():
@@ -138,6 +264,11 @@ def init_db():
             received_at TEXT DEFAULT '',
             created_at TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            expires_at INTEGER NOT NULL
+        );
         CREATE INDEX IF NOT EXISTS idx_books_status ON books(status);
         CREATE INDEX IF NOT EXISTS idx_recommendations_book ON recommendations(book_id);
         """)
@@ -175,22 +306,43 @@ def startup():
     init_db()
 
 
+def session_hash(session_id: str):
+    # Only the hash is stored, so a leaked backup does not contain usable sessions.
+    return hashlib.sha256(session_id.encode()).hexdigest()
+
+
+def start_session(response: Response, user_id: int):
+    session_id = secrets.token_urlsafe(32)
+    now = int(time.time())
+    with db() as conn:
+        conn.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
+        conn.execute("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)",
+                     (session_hash(session_id), user_id, now + SESSION_SECONDS))
+    response.set_cookie(
+        COOKIE_NAME, serializer.dumps({"sid": session_id}), httponly=True, secure=COOKIE_SECURE,
+        samesite="lax", max_age=SESSION_SECONDS, path="/"
+    )
+
+
 def current_user(request: Request):
     token = request.cookies.get(COOKIE_NAME)
     if not token:
         raise HTTPException(status_code=401, detail="Autenticazione richiesta")
     try:
         payload = serializer.loads(token)
-        uid = payload.get("uid")
-        if not isinstance(uid, int):
+        session_id = payload.get("sid")
+        if not isinstance(session_id, str):
             raise ValueError()
+        token_hash = session_hash(session_id)
         with db() as conn:
-            account = conn.execute("SELECT id,username FROM users WHERE id=?", (uid,)).fetchone()
+            account = conn.execute("""SELECT u.id,u.username FROM sessions s JOIN users u ON u.id=s.user_id
+                                      WHERE s.token_hash=? AND s.expires_at>?""",
+                                   (token_hash, int(time.time()))).fetchone()
         if not account:
             raise ValueError()
     except (BadSignature, ValueError, AttributeError):
         raise HTTPException(status_code=401, detail="Sessione non valida")
-    return {"uid": uid, "username": account["username"]}
+    return {"uid": account["id"], "username": account["username"], "session": token_hash}
 
 
 def clean_text(value, limit=5000):
@@ -296,22 +448,34 @@ def section_page():
     return FileResponse(STATIC_DIR / "index.html")
 
 
+@app.get("/api/config")
+def public_config():
+    return {"registration_enabled": ALLOW_REGISTRATION}
+
+
 @app.post("/api/login")
-def login(data: LoginInput, response: Response):
+def login(data: LoginInput, request: Request, response: Response):
+    ip = client_ip(request)
+    attempt_key = (ip, data.username.strip().lower()[:100])
+    # Counted before checking the password, so parallel requests cannot slip through.
+    login_client_limiter.hit(ip)
+    login_limiter.hit(attempt_key)
     with db() as conn:
-        user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (data.username.strip(),)).fetchone()
-    if not user or not hmac.compare_digest(data.username, user["username"]) or not verify_password(data.password, user["password_hash"]):
+        user = conn.execute("SELECT * FROM users WHERE username=?", (data.username.strip(),)).fetchone()
+    password_ok = verify_password(data.password, user["password_hash"] if user else DUMMY_PASSWORD_HASH)
+    if not user or not password_ok:
         raise HTTPException(status_code=401, detail="Credenziali non corrette")
-    token = serializer.dumps({"uid": user["id"], "nonce": secrets.token_hex(12)})
-    response.set_cookie(
-        COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE,
-        samesite="lax", max_age=60 * 60 * 24 * 14, path="/"
-    )
+    login_limiter.reset(attempt_key)
+    start_session(response, user["id"])
     return {"ok": True, "username": user["username"]}
 
 
 @app.post("/api/register")
-def register(data: RegisterInput, response: Response):
+def register(data: RegisterInput, request: Request, response: Response):
+    if not ALLOW_REGISTRATION:
+        raise HTTPException(403, "La registrazione è disattivata")
+    # A taken username has to be reported, so limit how many can be tried.
+    register_limiter.hit(client_ip(request))
     username = clean_text(data.username, 40)
     if len(data.password) < 12:
         raise HTTPException(400, "La password deve contenere almeno 12 caratteri.")
@@ -319,20 +483,24 @@ def register(data: RegisterInput, response: Response):
         raise HTTPException(400, "Username: usa 3-40 caratteri tra lettere, numeri, punto, trattino e underscore")
     try:
         with db() as conn:
-            cur = conn.execute("INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)",
-                               (username, hash_password(data.password), now_iso()))
+            cur = conn.execute("""INSERT INTO users(username,password_hash,created_at) SELECT ?,?,?
+                                  WHERE NOT EXISTS (SELECT 1 FROM users WHERE username=? COLLATE NOCASE)""",
+                               (username, hash_password(data.password), now_iso(), username))
+            if not cur.rowcount:
+                raise HTTPException(409, "Username già utilizzato")
             uid = cur.lastrowid
             for name in ["Narrativa", "Saggistica", "Psicologia", "Scienza", "Tecnologia"]:
                 conn.execute("INSERT OR IGNORE INTO categories(user_id,name,created_at) VALUES(?,?,?)", (uid,name,now_iso()))
     except sqlite3.IntegrityError:
         raise HTTPException(409, "Username già utilizzato")
-    token = serializer.dumps({"uid": uid, "nonce": secrets.token_hex(12)})
-    response.set_cookie(COOKIE_NAME, token, httponly=True, secure=COOKIE_SECURE, samesite="lax", max_age=60*60*24*14, path="/")
+    start_session(response, uid)
     return {"ok": True, "username": username}
 
 
 @app.post("/api/logout")
 def logout(response: Response, user=Depends(current_user)):
+    with db() as conn:
+        conn.execute("DELETE FROM sessions WHERE token_hash=?", (user["session"],))
     response.delete_cookie(COOKIE_NAME, path="/", httponly=True, secure=COOKIE_SECURE, samesite="lax")
     return {"ok": True}
 
@@ -608,14 +776,27 @@ async def import_data(request: Request, user=Depends(current_user)):
 def download_backup(user=Depends(current_user)):
     if user["uid"] != 1:
         raise HTTPException(403, "Il backup completo è disponibile solo per l'account principale")
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    # Manual downloads must not push the automatic daily backups out of the retention window.
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = BACKUP_DIR / f"seedbox-{stamp}.sqlite3"
-    source = sqlite3.connect(DATA_PATH)
-    dest = sqlite3.connect(target)
-    try:
-        source.backup(dest)
-    finally:
-        dest.close()
-        source.close()
-    return FileResponse(target, filename=target.name, media_type="application/octet-stream")
+    with tempfile.TemporaryDirectory(prefix="seedbox-") as folder:
+        target = Path(folder) / "backup.sqlite3"
+        source = sqlite3.connect(DATA_PATH)
+        dest = sqlite3.connect(target)
+        try:
+            source.backup(dest)
+        finally:
+            dest.close()
+            source.close()
+        copy = target.open("rb")
+    # The file is already deleted: only this handle keeps it alive, so nothing is left
+    # on disk whatever happens to the download.
+
+    def chunks():
+        with copy:
+            while chunk := copy.read(1024 * 1024):
+                yield chunk
+
+    return StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+        "Content-Disposition": f'attachment; filename="seedbox-{stamp}.sqlite3"',
+        "Content-Length": str(os.fstat(copy.fileno()).st_size),
+    })

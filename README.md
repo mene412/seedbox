@@ -31,11 +31,12 @@ Seedbox è distribuito secondo i termini della [licenza MIT](LICENSE). Puoi usar
    - `ADMIN_PASSWORD` (almeno 12 caratteri, scegli una password robusta)
    - `APP_SECRET` (stringa casuale lunga almeno 32 caratteri)
    - `SEEDBOX_PORT` se vuoi una porta diversa da 8088.
+   - `SEEDBOX_BIND` se il tunnel o reverse proxy non gira sullo stesso server: di default la porta risponde solo su `127.0.0.1`.
 5. Avvia:
    ```bash
    docker compose up -d --build
    ```
-6. Apri `http://IP-DEL-SERVER:8088` e accedi con username e password scelti.
+6. Apri il sito tramite il tuo tunnel/reverse proxy HTTPS, oppure `http://localhost:8088` dal server stesso, e accedi con username e password scelti.
 
 Per generare un segreto casuale:
 ```bash
@@ -80,6 +81,7 @@ Il server non ha bisogno del Dockerfile, delle dipendenze Python o della cartell
 
 - Database: `./data/seedbox.sqlite3` (nel container `/data/seedbox.sqlite3`)
 - Backup automatici giornalieri: `./data/backups/`
+- I container non girano come root: all'avvio la cartella `data/` viene assegnata all'utente interno `10001`, quindi sul server potrebbe servire `sudo` per leggerla o copiarla.
 - Un secondo container esegue un backup giornaliero e conserva gli ultimi 30 backup.
 - Dalla UI puoi scaricare un backup SQLite manuale e un'esportazione JSON.
 
@@ -95,6 +97,7 @@ docker compose up -d
 ## Note sulla prima versione
 
 - Il primo avvio crea l'utente amministratore usando le variabili `.env`.
+- La registrazione di nuovi account è disattivata. Per aprirla imposta `ALLOW_REGISTRATION=true` nel `.env`, anche solo per il tempo necessario; gli account esistenti continuano a funzionare in ogni caso.
 - Libri e articoli condividono le quattro sezioni; ogni scheda mostra un'etichetta che indica il tipo. Gli articoli includono link e sito/blog.
 - Se il database esiste già, modificare `ADMIN_PASSWORD` nel `.env` non cambia la password già salvata.
 - Per cambiare la password in questa V1, occorre una procedura amministrativa sul database oppure una futura schermata dedicata. Conserva con cura la password iniziale.

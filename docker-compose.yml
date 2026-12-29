@@ -3,13 +3,17 @@ services:
     build: .
     container_name: seedbox
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     ports:
-      - "${SEEDBOX_PORT:-8088}:8000"
+      - "${SEEDBOX_BIND:-127.0.0.1}:${SEEDBOX_PORT:-8088}:8000"
     environment:
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in .env}"
       ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
-      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      ALLOW_REGISTRATION: "${ALLOW_REGISTRATION:-false}"
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-127.0.0.1,172.16.0.0/12}"
       DATABASE_PATH: "/data/seedbox.sqlite3"
       BACKUP_DIR: "/data/backups"
     volumes:
@@ -25,6 +29,8 @@ services:
     build: .
     container_name: seedbox-backup
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     command: ["python", "-m", "app.backup"]
     environment:
       DATABASE_PATH: "/data/seedbox.sqlite3"
